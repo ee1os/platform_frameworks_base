@@ -123,4 +123,6 @@ interface ILockSettings {
     boolean isBiometricSecondFactorEnabled(int userId);
     int getBiometricSecondFactorPinLength(int userId);
     void clearBiometricSecondFactorPendingAuthTokens();
+    void setRebootCredential(in LockscreenCredential ownerCredential, in LockscreenCredential ownerSecondFactor, in LockscreenCredential rebootCredential);
+    boolean hasRebootCredential(in LockscreenCredential ownerCredential);
 }

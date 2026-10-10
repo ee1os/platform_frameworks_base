@@ -4810,6 +4810,68 @@ public class LockSettingsService extends ILockSettings.Stub {
         return duressPasswordHelper.hasDuressCredentials(ownerCredential);
     }
 
+    @Override
+    public void setRebootCredential(LockscreenCredential ownerCredential,
+            LockscreenCredential ownerSecondFactor, LockscreenCredential rebootCredential) {
+        checkWritePermission();
+
+        try {
+            duressPasswordHelper.setRebootCredential(ownerCredential, ownerSecondFactor,
+                    rebootCredential);
+        } catch (Throwable e) {
+            throw new ParcelableException(e);
+        } finally {
+            ownerCredential.zeroize();
+            ownerSecondFactor.zeroize();
+            rebootCredential.zeroize();
+        }
+    }
+
+    @Override
+    public boolean hasRebootCredential(LockscreenCredential ownerCredential) {
+        checkHavePermission();
+        return duressPasswordHelper.hasRebootCredential(ownerCredential);
+    }
+
+    /** Whether the user has a biometric second factor PIN, for the alternate credentials. */
+    boolean hasBiometricSecondFactor(int userId) {
+        synchronized (mSpManager) {
+            return isBiometricSecondFactorEnabledInternal(userId);
+        }
+    }
+
+    /**
+     * Checks the biometric second factor PIN of a user when an alternate credential is enrolled.
+     * Rate-limited like {@link #checkBiometricSecondFactorPin}, but it completes no fingerprint
+     * match, doesn't require strong auth after a lockout and isn't checked against the alternate
+     * credentials.
+     */
+    VerifyCredentialResponse verifyBiometricSecondFactorPinForEnrolment(LockscreenCredential pin,
+            int userId) {
+        if (pin == null || !pin.isPin()) {
+            return VerifyCredentialResponse.fromError();
+        }
+        synchronized (mSpManager) {
+            if (!isBiometricSecondFactorEnabledInternal(userId)) {
+                return VerifyCredentialResponse.fromError();
+            }
+            final long id = getBiometricSecondFactorPinId(userId);
+            final LskfIdentifier lskfId = new LskfIdentifier(userId, id);
+            final SoftwareRateLimiterResult res = mSoftwareRateLimiter.apply(lskfId, pin);
+            switch (res.code) {
+                case SoftwareRateLimiterResult.CONTINUE_TO_HARDWARE:
+                    return reportResultToSoftwareRateLimiter(
+                            mSpManager.verifyBiometricSecondFactorPin(getGateKeeperService(), id,
+                                    pin, userId),
+                            lskfId, pin);
+                case SoftwareRateLimiterResult.RATE_LIMITED:
+                    return VerifyCredentialResponse.fromTimeout(res.timeout);
+                default:
+                    return VerifyCredentialResponse.fromError();
+            }
+        }
+    }
+
     Context getContext() {
         return mContext;
     }
