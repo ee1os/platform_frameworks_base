@@ -2225,6 +2225,7 @@ public class LockSettingsService extends ILockSettings.Stub {
             int flags) {
         Objects.requireNonNull(credential);
         Objects.requireNonNull(oldCredential);
+        duressPasswordHelper.onLockCredentialChanging(userId);
         LockscreenCredential profilePassword = null;
         try {
             synchronized (mSpManager) {
@@ -3983,6 +3984,7 @@ public class LockSettingsService extends ILockSettings.Stub {
     @GuardedBy("mSpManager")
     private boolean setLockCredentialWithTokenInternalLocked(LockscreenCredential credential,
             long tokenHandle, byte[] token, int userId) {
+        duressPasswordHelper.onLockCredentialChanging(userId);
         Slogf.i(TAG, "Resetting lockscreen credential of user %d using escrow token %016x",
                 userId, tokenHandle);
         final AuthenticationResult result;
@@ -4314,6 +4316,7 @@ public class LockSettingsService extends ILockSettings.Stub {
         try {
             Objects.requireNonNull(pin);
             Objects.requireNonNull(primaryCredential);
+            duressPasswordHelper.onLockCredentialChanging(userId);
             if (!pin.isNone()) {
                 if (!pin.isPin()) {
                     throw new IllegalArgumentException("Biometric second factor must be a PIN");
@@ -4791,16 +4794,19 @@ public class LockSettingsService extends ILockSettings.Stub {
         }
     }
 
-    private final DuressPasswordHelper duressPasswordHelper;
+    @VisibleForTesting
+    final DuressPasswordHelper duressPasswordHelper;
 
     @Override
     public void setDuressCredentials(LockscreenCredential ownerCredential,
             LockscreenCredential pin, LockscreenCredential password) {
         try {
             checkWritePermission();
-            duressPasswordHelper.setDuressCredentials(ownerCredential, pin, password);
-        } catch (Throwable e) {
-            throw new ParcelableException(e);
+            try {
+                duressPasswordHelper.setDuressCredentials(ownerCredential, pin, password);
+            } catch (Throwable e) {
+                throw new ParcelableException(e);
+            }
         } finally {
             zeroizeAll(ownerCredential, pin, password);
         }
@@ -4821,10 +4827,12 @@ public class LockSettingsService extends ILockSettings.Stub {
             LockscreenCredential ownerSecondFactor, LockscreenCredential rebootCredential) {
         try {
             checkWritePermission();
-            duressPasswordHelper.setRebootCredential(ownerCredential, ownerSecondFactor,
-                    rebootCredential);
-        } catch (Throwable e) {
-            throw new ParcelableException(e);
+            try {
+                duressPasswordHelper.setRebootCredential(ownerCredential, ownerSecondFactor,
+                        rebootCredential);
+            } catch (Throwable e) {
+                throw new ParcelableException(e);
+            }
         } finally {
             zeroizeAll(ownerCredential, ownerSecondFactor, rebootCredential);
         }
@@ -4851,7 +4859,7 @@ public class LockSettingsService extends ILockSettings.Stub {
 
     /** Clears an armed reboot escrow, so that a reboot ends with every user locked. */
     void clearRebootEscrowForBfu() {
-        mRebootEscrowManager.clearRebootEscrow();
+        mRebootEscrowManager.clearRebootEscrowForReboot();
     }
 
     /** Whether the user has a biometric second factor PIN, for the alternate credentials. */
