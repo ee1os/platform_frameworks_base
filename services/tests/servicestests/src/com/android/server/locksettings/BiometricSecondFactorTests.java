@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -201,7 +202,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
     public void check_withoutSecondFactor_matchExpired() {
         assertEquals(BIOMETRIC_SECOND_FACTOR_MATCH_EXPIRED, check(mPin));
 
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin));
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin), anyInt());
     }
 
     @Test
@@ -212,7 +213,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
                 mService.checkBiometricSecondFactorPin(mWrongPin, USER_ID));
 
         assertEquals(1, failedAttempts());
-        verify(mDuressPasswordHelper).onVerifyCredentialResult(null, mWrongPin);
+        verify(mDuressPasswordHelper).onVerifyCredentialResult(isNull(), eq(mWrongPin), anyInt());
     }
 
     @Test
@@ -223,7 +224,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
                 mService.checkBiometricSecondFactorPin(mPin, USER_ID));
 
         verify(mInjector.getKeyStoreAuthorization(), never()).addAuthToken(any(byte[].class));
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin));
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin), anyInt());
     }
 
     @Test
@@ -252,7 +253,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
                 mService.checkBiometricSecondFactorPin(mWrongPin, USER_ID));
 
         assertEquals(1, failedAttempts());
-        verify(mDuressPasswordHelper).onVerifyCredentialResult(null, mWrongPin);
+        verify(mDuressPasswordHelper).onVerifyCredentialResult(isNull(), eq(mWrongPin), anyInt());
         assertFalse(hasPendingAuthToken());
         // A new fingerprint match can be completed.
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_OK, check(mPin));
@@ -268,7 +269,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
                 mService.checkBiometricSecondFactorPin(mPin, USER_ID));
 
         verify(mInjector.getKeyStoreAuthorization(), never()).addAuthToken(any(byte[].class));
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin));
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin), anyInt());
         assertFalse(hasPendingAuthToken());
         // A new fingerprint match can be completed.
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_OK, check(mPin));
@@ -297,7 +298,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
                 mService.checkBiometricSecondFactorPin(mPin, USER_ID));
 
         verify(mInjector.getKeyStoreAuthorization(), never()).addAuthToken(any(byte[].class));
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin));
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin), anyInt());
         assertFalse(hasPendingAuthToken());
     }
 
@@ -307,7 +308,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
 
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_OK, check(mPin));
 
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin));
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), eq(mPin), anyInt());
     }
 
     @Test
@@ -316,7 +317,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
 
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_WRONG, check(mWrongPin));
 
-        verify(mDuressPasswordHelper).onVerifyCredentialResult(null, mWrongPin);
+        verify(mDuressPasswordHelper).onVerifyCredentialResult(isNull(), eq(mWrongPin), anyInt());
     }
 
     @Test
@@ -329,13 +330,13 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
         // The attempt that starts the lockout.
         final LockscreenCredential lastPin = newPin("0005");
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_LOCKED_OUT, check(lastPin));
-        verify(mDuressPasswordHelper).onVerifyCredentialResult(null, lastPin);
+        verify(mDuressPasswordHelper).onVerifyCredentialResult(isNull(), eq(lastPin), anyInt());
 
         // An attempt during the lockout isn't evaluated, but it's still checked against the
         // duress PIN.
         final LockscreenCredential rateLimitedPin = newPin("0006");
         assertEquals(BIOMETRIC_SECOND_FACTOR_PIN_LOCKED_OUT, check(rateLimitedPin));
-        verify(mDuressPasswordHelper).onVerifyCredentialResult(null, rateLimitedPin);
+        verify(mDuressPasswordHelper).onVerifyCredentialResult(isNull(), eq(rateLimitedPin), anyInt());
         assertEquals(5, failedAttempts());
     }
 
@@ -443,7 +444,7 @@ public class BiometricSecondFactorTests extends BaseLockSettingsServiceTests {
 
         assertFalse(mStorage.isInjectedExceptionPending());
         verify(mInjector.getKeyStoreAuthorization()).addAuthToken(any(byte[].class));
-        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(any(), any());
+        verify(mDuressPasswordHelper, never()).onVerifyCredentialResult(isNull(), any(), anyInt());
         assertEquals(0, failedAttempts());
     }
 
