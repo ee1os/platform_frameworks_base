@@ -2312,6 +2312,7 @@ public class LockSettingsService extends ILockSettings.Stub {
                     .reportLockCredentialChanged(userId);
         }
         updatePasswordHistory(newCredential, userId);
+        duressPasswordHelper.onLockCredentialChanged(newCredential, false, userId);
         mContext.getSystemService(TrustManager.class).reportEnabledTrustAgentsChanged(userId);
         if (android.security.Flags.userLockscreenKnowledgeFactorChangedBroadcast()) {
             sendBroadcast(
@@ -2721,7 +2722,7 @@ public class LockSettingsService extends ILockSettings.Stub {
             res = doVerifyCredentialInner(credential, userId, progressCallback, flags);
             return res;
         } finally {
-            duressPasswordHelper.onVerifyCredentialResult(res, credential);
+            duressPasswordHelper.onVerifyCredentialResult(res, credential, userId);
         }
     }
 
@@ -4341,6 +4342,7 @@ public class LockSettingsService extends ILockSettings.Stub {
                 authResult.syntheticPassword.zeroize();
                 setBiometricSecondFactorPinLocked(pin, autoConfirm, userId);
             }
+            duressPasswordHelper.onLockCredentialChanged(pin, true, userId);
             return true;
         } finally {
             Binder.restoreCallingIdentity(identity);
@@ -4393,7 +4395,7 @@ public class LockSettingsService extends ILockSettings.Stub {
             // for a user without a PIN, for whom nothing is evaluated.
             if (result == BIOMETRIC_SECOND_FACTOR_PIN_WRONG
                     || result == BIOMETRIC_SECOND_FACTOR_PIN_LOCKED_OUT) {
-                duressPasswordHelper.onVerifyCredentialResult(null, pin);
+                duressPasswordHelper.onVerifyCredentialResult(null, pin, userId);
             }
             Binder.restoreCallingIdentity(identity);
             LockscreenCredential.zeroizeIfFromParcel(pin);
@@ -4450,6 +4452,9 @@ public class LockSettingsService extends ILockSettings.Stub {
         }
         if (response.isMatched()) {
             Slogf.i(TAG, "Successfully verified biometric second factor PIN of user %d", userId);
+            // counts as the user's own credential: a reboot credential entered just before and
+            // still being checked is dropped, as after a primary credential
+            duressPasswordHelper.onVerifyCredentialResult(response, null, userId);
             // There may be no match to complete, e.g. because it expired before or while the PIN
             // was being checked.
             return mBiometricSecondFactorAuthTokens.release(userId)
@@ -4791,46 +4796,62 @@ public class LockSettingsService extends ILockSettings.Stub {
     @Override
     public void setDuressCredentials(LockscreenCredential ownerCredential,
             LockscreenCredential pin, LockscreenCredential password) {
-        checkWritePermission();
-
         try {
+            checkWritePermission();
             duressPasswordHelper.setDuressCredentials(ownerCredential, pin, password);
         } catch (Throwable e) {
             throw new ParcelableException(e);
         } finally {
-            ownerCredential.zeroize();
-            pin.zeroize();
-            password.zeroize();
+            zeroizeAll(ownerCredential, pin, password);
         }
     }
 
     @Override
     public boolean hasDuressCredentials(LockscreenCredential ownerCredential) {
-        checkHavePermission();
-        return duressPasswordHelper.hasDuressCredentials(ownerCredential);
+        try {
+            checkHavePermission();
+            return duressPasswordHelper.hasDuressCredentials(ownerCredential);
+        } finally {
+            zeroizeAll(ownerCredential);
+        }
     }
 
     @Override
     public void setRebootCredential(LockscreenCredential ownerCredential,
             LockscreenCredential ownerSecondFactor, LockscreenCredential rebootCredential) {
-        checkWritePermission();
-
         try {
+            checkWritePermission();
             duressPasswordHelper.setRebootCredential(ownerCredential, ownerSecondFactor,
                     rebootCredential);
         } catch (Throwable e) {
             throw new ParcelableException(e);
         } finally {
-            ownerCredential.zeroize();
-            ownerSecondFactor.zeroize();
-            rebootCredential.zeroize();
+            zeroizeAll(ownerCredential, ownerSecondFactor, rebootCredential);
         }
     }
 
     @Override
     public boolean hasRebootCredential(LockscreenCredential ownerCredential) {
-        checkHavePermission();
-        return duressPasswordHelper.hasRebootCredential(ownerCredential);
+        try {
+            checkHavePermission();
+            return duressPasswordHelper.hasRebootCredential(ownerCredential);
+        } finally {
+            zeroizeAll(ownerCredential);
+        }
+    }
+
+    // credentials of the alternate credential calls, any of them may be null
+    private static void zeroizeAll(LockscreenCredential... credentials) {
+        for (LockscreenCredential credential : credentials) {
+            if (credential != null) {
+                credential.zeroize();
+            }
+        }
+    }
+
+    /** Clears an armed reboot escrow, so that a reboot ends with every user locked. */
+    void clearRebootEscrowForBfu() {
+        mRebootEscrowManager.clearRebootEscrow();
     }
 
     /** Whether the user has a biometric second factor PIN, for the alternate credentials. */
@@ -4842,15 +4863,28 @@ public class LockSettingsService extends ILockSettings.Stub {
 
     /**
      * Checks the biometric second factor PIN of a user when an alternate credential is enrolled.
-     * Rate-limited like {@link #checkBiometricSecondFactorPin}, but it completes no fingerprint
-     * match, doesn't require strong auth after a lockout and isn't checked against the alternate
-     * credentials.
+     * Rate-limited like {@link #checkBiometricSecondFactorPin} and checked against the alternate
+     * credentials when wrong, but it completes no fingerprint match and doesn't require strong
+     * auth after a lockout.
      */
     VerifyCredentialResponse verifyBiometricSecondFactorPinForEnrolment(LockscreenCredential pin,
             int userId) {
         if (pin == null || !pin.isPin()) {
             return VerifyCredentialResponse.fromError();
         }
+        VerifyCredentialResponse res = null;
+        try {
+            res = doVerifyBiometricSecondFactorPinForEnrolment(pin, userId);
+            return res;
+        } finally {
+            // as when the second factor was checked through doVerifyCredential: a wrong entry here
+            // is checked against the duress and reboot credentials too, outside mSpManager
+            duressPasswordHelper.onVerifyCredentialResult(res, pin, userId);
+        }
+    }
+
+    private VerifyCredentialResponse doVerifyBiometricSecondFactorPinForEnrolment(
+            LockscreenCredential pin, int userId) {
         synchronized (mSpManager) {
             if (!isBiometricSecondFactorEnabledInternal(userId)) {
                 return VerifyCredentialResponse.fromError();
