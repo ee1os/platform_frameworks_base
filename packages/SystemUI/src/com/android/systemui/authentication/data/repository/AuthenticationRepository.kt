@@ -17,11 +17,15 @@
 package com.android.systemui.authentication.data.repository
 
 import android.annotation.UserIdInt
+import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.PowerManager
+import android.os.RemoteException
 import android.os.UserHandle
+import android.os.storage.StorageManager
 import android.security.Flags.secureLockDevice
 import android.security.Flags.userLockscreenKnowledgeFactorChangedBroadcast
 import android.text.ShowSecretsSetting
@@ -51,11 +55,14 @@ import com.android.systemui.scene.domain.SceneFrameworkTableLog
 import com.android.systemui.scene.shared.flag.SceneContainerFlag
 import com.android.systemui.securelockdevice.data.repository.SecureLockDeviceRepository
 import com.android.systemui.statusbar.pipeline.mobile.data.repository.MobileConnectionsRepository
+import com.android.systemui.user.data.model.SelectionStatus
 import com.android.systemui.user.data.repository.UserRepository
 import com.android.systemui.util.kotlin.onSubscriberAdded
 import com.android.systemui.util.time.SystemClock
 import dagger.Binds
 import dagger.Module
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Function
 import javax.inject.Inject
 import kotlin.time.Duration
@@ -67,13 +74,18 @@ import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -166,6 +178,36 @@ interface AuthenticationRepository {
         credential: LockscreenCredential,
         onEarlyMatched: (Int) -> Unit,
     ): AuthenticationResultModel
+
+    /**
+     * On user 0's lock screen, checks [credential] against user 0 and, if the device has one, the
+     * protected user (LockSettingsService#dispatchCredential); duress and the reboot credential
+     * follow there as after any failed check. When the protected user matches, the switch to it
+     * is started before this returns, so that user, verified and so unlocked, is never left behind
+     * user 0's lock screen; [onDispatchedUserEntered] then completes its lock screen.
+     *
+     * Returns `null` if the selected user isn't user 0. [AuthenticationResultModel.userId] is the
+     * matched user, else user 0; the lockout is the shorter one of the two users, or the only one.
+     */
+    suspend fun dispatchCredential(credential: LockscreenCredential): AuthenticationResultModel? =
+        null
+
+    /** Whether [dispatchCredential] checks entries for the selected user, i.e. it's user 0. */
+    fun isDispatchingCredentials(): Boolean = false
+
+    /**
+     * Emits the protected user once the switch that [dispatchCredential] started has completed,
+     * the user's storage being unlocked: its lock screen completes without asking again.
+     */
+    val onDispatchedUserEntered: Flow<Int>
+        get() = emptyFlow()
+
+    /**
+     * Called just before the lock screen completes for the user [onDispatchedUserEntered]
+     * emitted: whether that entry still holds, the screen not having gone off since its PIN was
+     * checked. If it doesn't, the device goes back to user 0.
+     */
+    suspend fun confirmDispatchedUserEntered(userId: Int): Boolean = true
 
     /** Returns the length of the PIN or `0` if the current auth method is not PIN. */
     suspend fun getPinLength(): Int
@@ -382,8 +424,60 @@ constructor(
 
     override var lastWarmUpTrigger = ZERO - WARM_UP_THROTTLE_DURATION
 
+    /**
+     * The protected user whose PIN was just entered on user 0's lock screen, while the switch to
+     * it is under way: user id, when, and [screenOffs] before its PIN was checked. Single use,
+     * valid for a short while, and dropped by the end of any switch, whichever user it went to.
+     */
+    private val dispatchedUser = AtomicReference<DispatchedUser?>(null)
+
+    private data class DispatchedUser(val userId: Int, val at: Long, val screenOffs: Long)
+
+    /**
+     * How many times the screen went off. An entry whose check, switch or completion the screen
+     * going off interrupted, at any point from before its PIN was checked until it is delivered,
+     * doesn't open that user: the device goes back to user 0 instead.
+     */
+    private val screenOffs = AtomicLong(0)
+
+    /** The entry [onDispatchedUserEntered] last emitted, until [confirmDispatchedUserEntered]. */
+    private val deliveredUser = AtomicReference<DispatchedUser?>(null)
+
+    /**
+     * Whether the screen stayed on since [mark]'s PIN was checked. The broadcast that counts
+     * [screenOffs] can arrive late, so whether the device is still interactive is checked too.
+     */
+    private fun stayedAwake(mark: DispatchedUser): Boolean =
+        screenOffs.get() == mark.screenOffs &&
+            context.getSystemService(PowerManager::class.java)?.isInteractive == true
+
+    private val _onDispatchedUserEntered = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+    override val onDispatchedUserEntered: Flow<Int> = _onDispatchedUserEntered.asSharedFlow()
+
     init {
         if (SceneContainerFlag.isEnabled) {
+            // The end of each user switch, for the user whose PIN user 0's lock screen matched.
+            // Every completed selection counts: the flow is conflated, so the state in between
+            // may never be seen, and it only emits on a change.
+            applicationScope.launch {
+                userRepository.selectedUser.collect { selectedUser ->
+                    if (selectedUser.selectionStatus == SelectionStatus.SELECTION_COMPLETE) {
+                        onUserSwitchComplete(selectedUser.userInfo.id)
+                    }
+                }
+            }
+            // A PIN entered just before the screen went off doesn't open that user afterwards.
+            applicationScope.launch {
+                broadcastDispatcher
+                    .broadcastFlow(IntentFilter(Intent.ACTION_SCREEN_OFF))
+                    .collect {
+                        screenOffs.incrementAndGet()
+                        dispatchedUser.get()?.let {
+                            Log.i(TAG, "screen off before the switch to user ${it.userId} completed")
+                        }
+                    }
+            }
+
             // Hydrate failedAuthenticationAttempts initially and whenever the selected user
             // changes.
             applicationScope.launch {
@@ -410,6 +504,126 @@ constructor(
                 isDuplicate = response.isCredAlreadyTried,
                 userId = userIdForAuth,
             )
+        }
+    }
+
+    override fun isDispatchingCredentials(): Boolean = selectedUserId == UserHandle.USER_SYSTEM
+
+    override suspend fun dispatchCredential(
+        credential: LockscreenCredential
+    ): AuthenticationResultModel? {
+        return withContext(backgroundDispatcher) {
+            if (selectedUserId != UserHandle.USER_SYSTEM) {
+                return@withContext null
+            }
+            val screenOffsBefore = screenOffs.get()
+            val matchedUserId = intArrayOf(UserHandle.USER_SYSTEM)
+            val response = lockPatternUtils.dispatchCredential(credential, matchedUserId)
+            val userId =
+                if (response.isMatched) matchedUserId[0] else UserHandle.USER_SYSTEM
+            // here and not in the caller, which may be cancelled after this returns; a match
+            // whose switch was refused doesn't succeed (and isn't a failure of user 0's either)
+            val isSuccessful =
+                response.isMatched &&
+                    (userId == UserHandle.USER_SYSTEM || switchToDispatchedUser(userId, screenOffsBefore))
+            AuthenticationResultModel(
+                isSuccessful = isSuccessful,
+                lockoutDuration = response.timeout.toKotlinDuration(),
+                isDuplicate = response.isCredAlreadyTried,
+                userId = userId,
+            )
+        }
+    }
+
+    /** Whether the switch was started; the user stays locked for the lock screen otherwise. */
+    private fun switchToDispatchedUser(userId: Int, screenOffsBefore: Long): Boolean {
+        dispatchedUser.set(DispatchedUser(userId, clock.elapsedRealtime(), screenOffsBefore))
+        Log.i(TAG, "PIN entry matched user $userId, switching")
+        val switched =
+            try {
+                ActivityManager.getService().switchUser(userId)
+            } catch (e: RemoteException) {
+                Log.e(TAG, "switch to user $userId failed", e)
+                false
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "switch to user $userId failed", e)
+                false
+            }
+        if (!switched) {
+            Log.e(TAG, "switch to user $userId refused")
+            dispatchedUser.set(null)
+        }
+        return switched
+    }
+
+    private suspend fun onUserSwitchComplete(userId: Int) {
+        val mark = dispatchedUser.getAndSet(null) ?: return
+        if (mark.userId != userId) {
+            Log.i(TAG, "switch went to user $userId, not ${mark.userId}: mark dropped")
+            return
+        }
+        if (!stayedAwake(mark)) {
+            switchBackToUser0(userId)
+            return
+        }
+        if (clock.elapsedRealtime() - mark.at >= DISPATCHED_USER_VALID_MS) {
+            Log.w(TAG, "switch to user $userId took too long: its PIN is asked again")
+            return
+        }
+        // the dispatch verified the user and so unlocked its storage: a locked one wasn't
+        val isUnlocked =
+            withContext(backgroundDispatcher) { StorageManager.isCeStorageUnlocked(userId) }
+        if (!isUnlocked) {
+            Log.w(TAG, "user $userId is locked: its PIN is asked again")
+            return
+        }
+        // the screen may have gone off while storage was checked
+        if (!stayedAwake(mark)) {
+            switchBackToUser0(userId)
+            return
+        }
+        Log.i(TAG, "user $userId verified on user 0's lock screen")
+        deliveredUser.set(mark)
+        _onDispatchedUserEntered.emit(userId)
+    }
+
+    override suspend fun confirmDispatchedUserEntered(userId: Int): Boolean {
+        val mark = deliveredUser.getAndSet(null)
+        if (mark == null || mark.userId != userId) {
+            return false
+        }
+        if (!stayedAwake(mark)) {
+            switchBackToUser0(userId)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * The screen went off while [userId] was being entered. The user can't run in the background:
+     * switching back also stops it and locks its storage again, as when its screen goes off
+     * (KeyguardViewMediator).
+     */
+    private suspend fun switchBackToUser0(userId: Int) {
+        Log.i(TAG, "user $userId was entered after the screen went off, back to user 0")
+        withContext(backgroundDispatcher) {
+            for (attempt in 1..SWITCH_BACK_ATTEMPTS) {
+                val switched =
+                    try {
+                        ActivityManager.getService().switchUser(UserHandle.USER_SYSTEM)
+                    } catch (e: RemoteException) {
+                        Log.e(TAG, "switch back to user 0 failed", e)
+                        false
+                    } catch (e: RuntimeException) {
+                        Log.e(TAG, "switch back to user 0 failed", e)
+                        false
+                    }
+                if (switched) {
+                    return@withContext
+                }
+                Log.e(TAG, "switch back to user 0 refused (attempt $attempt)")
+                delay(SWITCH_BACK_RETRY_MS)
+            }
         }
     }
 
@@ -563,6 +777,9 @@ constructor(
 
     companion object {
         private const val TAG = "AuthenticationRepository"
+        private const val DISPATCHED_USER_VALID_MS = 15_000L
+        private const val SWITCH_BACK_ATTEMPTS = 3
+        private const val SWITCH_BACK_RETRY_MS = 1_000L
     }
 }
 

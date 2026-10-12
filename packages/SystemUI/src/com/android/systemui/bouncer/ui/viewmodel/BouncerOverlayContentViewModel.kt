@@ -430,7 +430,11 @@ constructor(
                 pinViewModelFactory.create(
                     authenticationMethod = authenticationMethod,
                     onIntentionalUserInput = ::onIntentionalUserInput,
-                    isInputEnabled = { isInputEnabled },
+                    // User 0's lock screen stays usable during a lockout, so the other user and
+                    // duress can still be entered.
+                    isInputEnabled = {
+                        isInputEnabled || authenticationInteractor.dispatchesOnMainLockScreen()
+                    },
                     bouncerHapticPlayer = bouncerHapticPlayer,
                 )
             is AuthenticationMethodModel.Sim ->
@@ -454,7 +458,9 @@ constructor(
             is AuthenticationMethodModel.Password ->
                 passwordViewModelFactory.create(
                     onIntentionalUserInput = ::onIntentionalUserInput,
-                    isInputEnabled = { isInputEnabled },
+                    isInputEnabled = {
+                        isInputEnabled || authenticationInteractor.dispatchesOnMainLockScreen()
+                    },
                     bouncerHapticPlayer = bouncerHapticPlayer,
                 )
             is AuthenticationMethodModel.Pattern ->
