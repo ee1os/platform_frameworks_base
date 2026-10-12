@@ -56,6 +56,8 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Hosts application business logic related to user authentication.
@@ -136,6 +138,36 @@ constructor(
         ConcurrentHashMap.newKeySet<OnAuthenticationResultListener>()
 
     /**
+     * End of the lockout that the last entry on user 0's lock screen was refused for: user 0's or
+     * the protected user's (see [dispatchesOnMainLockScreen]).
+     */
+    @Volatile private var dispatchLockoutEndTime: Duration? = null
+
+    /** One entry at a time, so each one sees user 0's lockout as the previous one left it. */
+    private val dispatchMutex = Mutex()
+
+    init {
+        applicationScope.launch {
+            // The protected user's PIN was entered on user 0's lock screen and the switch to it
+            // has completed: its lock screen completes as if the PIN had been entered there.
+            repository.onDispatchedUserEntered.collect { userId ->
+                if (selectedUserInteractor.getSelectedUserId() != userId) {
+                    return@collect
+                }
+                repository.reportAuthenticationAttempt(
+                    result = AuthenticationResult.SUCCEEDED,
+                    userId = userId,
+                )
+                // the screen may have gone off meanwhile: then it goes back to user 0 instead
+                if (!repository.confirmDispatchedUserEntered(userId)) {
+                    return@collect
+                }
+                notifyOnAuthResultListeners(UserAuthResult(isSuccessful = true, userId = userId))
+            }
+        }
+    }
+
+    /**
      * Emits the outcome (successful or unsuccessful) whenever a PIN/Pattern/Password security
      * challenge is attempted by the user in order to unlock the device.
      */
@@ -198,7 +230,23 @@ constructor(
      * Also note that the value may change when the selected user is changed.
      */
     val lockoutEndTime: Duration?
-        get() = repository.lockoutEndTime
+        get() =
+            if (dispatchesOnMainLockScreen()) {
+                dispatchLockoutEndTime?.takeIf { clock.elapsedRealtime().milliseconds < it }
+            } else {
+                repository.lockoutEndTime
+            }
+
+    /**
+     * Whether an entry on the bouncer goes through [AuthenticationRepository.dispatchCredential]:
+     * user 0's PIN or password also opens the protected user, each user having its own lockout.
+     * The bouncer then stays usable during a lockout, so the other user and duress can still be
+     * entered, and [lockoutEndTime] is the lockout the last entry was refused for.
+     */
+    fun dispatchesOnMainLockScreen(): Boolean {
+        val authMethod = authenticationMethod.value
+        return (authMethod == Pin || authMethod == Password) && repository.isDispatchingCredentials()
+    }
 
     /**
      * Whether the primary authentication attempt was the same as a previous attempt since the last
@@ -276,6 +324,11 @@ constructor(
         latencyTracker.onActionStart(LatencyTracker.ACTION_CHECK_CREDENTIAL)
         latencyTracker.onActionStart(LatencyTracker.ACTION_CHECK_CREDENTIAL_UNLOCKED)
         try {
+            if (dispatchesOnMainLockScreen()) {
+                dispatch(credential)?.let {
+                    return it
+                }
+            }
             var successEmitted = false
             val authenticationResult =
                 repository.checkCredential(credential) { authedUserId ->
@@ -380,7 +433,8 @@ constructor(
     ): Boolean {
         return when {
             // Lockout is active, the UI layer should not have called this; skip the attempt.
-            repository.lockoutEndTime != null -> true
+            // Not on user 0's lock screen, where the other user and duress can still be entered.
+            repository.lockoutEndTime != null && !dispatchesOnMainLockScreen() -> true
             // Auto-confirm attempt when the feature is not enabled; skip the attempt.
             isAutoConfirmAttempt && !isAutoConfirmEnabled.value -> true
             // The pin is too short; skip only if this is an auto-confirm attempt.
@@ -445,6 +499,69 @@ constructor(
             System.runFinalization()
             System.gc()
         }
+    }
+
+    /**
+     * Checks an entry on user 0's lock screen (see [dispatchesOnMainLockScreen]). Returns `null`
+     * if it wasn't checked there, e.g. because the selected user changed in the meantime.
+     */
+    private suspend fun dispatch(credential: LockscreenCredential): AuthenticationResult? =
+        dispatchMutex.withLock { dispatchLocked(credential) }
+
+    private suspend fun dispatchLocked(credential: LockscreenCredential): AuthenticationResult? {
+        // During user 0's lockout its limiter refuses the entry unchecked: not a user 0 failure.
+        val isOwnerChecked = repository.lockoutEndTime == null
+        val result = repository.dispatchCredential(credential) ?: return null
+        credential.zeroize()
+        latencyTracker.onActionEnd(LatencyTracker.ACTION_CHECK_CREDENTIAL)
+        latencyTracker.onActionEnd(LatencyTracker.ACTION_CHECK_CREDENTIAL_UNLOCKED)
+        if (!result.isSuccessful && result.userId != UserHandle.USER_SYSTEM) {
+            // the protected user matched but the switch to it was refused
+            return AuthenticationResult.SKIPPED
+        }
+        if (result.isSuccessful) {
+            dispatchLockoutEndTime = null
+            if (result.userId != UserHandle.USER_SYSTEM) {
+                // The protected user's: the switch to it is under way and completes its lock
+                // screen (init). Nothing is reported for user 0, which stays locked.
+                initiateGarbageCollection(delay = 5.seconds)
+                return AuthenticationResult.SUCCEEDED
+            }
+            repository.reportAuthenticationAttempt(
+                result = AuthenticationResult.SUCCEEDED,
+                userId = UserHandle.USER_SYSTEM,
+            )
+            latencyTracker.onActionStart(LatencyTracker.ACTION_LOCKSCREEN_UNLOCK)
+            notifyOnAuthResultListeners(
+                UserAuthResult(isSuccessful = true, userId = UserHandle.USER_SYSTEM)
+            )
+            initiateGarbageCollection(delay = 5.seconds)
+            return AuthenticationResult.SUCCEEDED
+        }
+
+        if (isOwnerChecked) {
+            repository.reportAuthenticationAttempt(
+                result = AuthenticationResult.FAILED,
+                userId = UserHandle.USER_SYSTEM,
+                isDuplicate = result.isDuplicate,
+            )
+            // user 0's own lockout, not the one the entry was refused for
+            repository.lockoutEndTime?.let { ownerLockoutEndTime ->
+                val remaining = ownerLockoutEndTime - clock.elapsedRealtime().milliseconds
+                if (remaining.isPositive()) {
+                    repository.reportLockoutStarted(remaining, UserHandle.USER_SYSTEM)
+                }
+            }
+        }
+        // a new lockout, else the one still running
+        dispatchLockoutEndTime =
+            result.lockoutDuration
+                .takeIf { it.isPositive() }
+                ?.let { clock.elapsedRealtime().milliseconds + it } ?: dispatchLockoutEndTime
+        notifyOnAuthResultListeners(
+            UserAuthResult(isSuccessful = false, userId = UserHandle.USER_SYSTEM)
+        )
+        return AuthenticationResult.FAILED
     }
 
     private fun notifyOnAuthResultListeners(authenticationResult: UserAuthResult) {
