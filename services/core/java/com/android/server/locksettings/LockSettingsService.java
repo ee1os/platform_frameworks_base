@@ -2311,7 +2311,12 @@ public class LockSettingsService extends ILockSettings.Stub {
                 }
                 // only once the saved credential matched: before that a refusal would test
                 // guesses for whoever can call this
-                checkLayoutCollision(credential, userId);
+                try {
+                    checkLayoutCollision(credential, userId);
+                } catch (RuntimeException e) {
+                    sp.zeroize();
+                    throw e;
+                }
 
                 onSyntheticPasswordUnlocked(userId, sp);
                 setLockCredentialWithSpLocked(
@@ -4034,7 +4039,12 @@ public class LockSettingsService extends ILockSettings.Stub {
                     + "verification.");
             return false;
         }
-        checkLayoutCollision(credential, userId);
+        try {
+            checkLayoutCollision(credential, userId);
+        } catch (RuntimeException e) {
+            result.syntheticPassword.zeroize();
+            throw e;
+        }
         onSyntheticPasswordUnlocked(userId, result.syntheticPassword);
         // Previous credential feature is disabled for token-set LSKFs.
         setLockCredentialWithSpLocked(
