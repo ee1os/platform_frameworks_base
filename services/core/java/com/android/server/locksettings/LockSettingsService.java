@@ -2166,7 +2166,6 @@ public class LockSettingsService extends ILockSettings.Stub {
         try {
             credential.validateBasicRequirements();
             checkLayoutCredential(credential, userId);
-            checkLayoutCollision(credential, userId);
 
             enforceFrpNotActive();
             // When changing credential for profiles with unified challenge, some callers
@@ -2310,6 +2309,9 @@ public class LockSettingsService extends ILockSettings.Stub {
                     }
                     return false;
                 }
+                // only once the saved credential matched: before that a refusal would test
+                // guesses for whoever can call this
+                checkLayoutCollision(credential, userId);
 
                 onSyntheticPasswordUnlocked(userId, sp);
                 setLockCredentialWithSpLocked(
@@ -3984,7 +3986,6 @@ public class LockSettingsService extends ILockSettings.Stub {
         boolean result;
         credential.validateBasicRequirements();
         checkLayoutCredential(credential, userId);
-        checkLayoutCollision(credential, userId);
         synchronized (mSpManager) {
             if (!mSpManager.hasEscrowData(userId)) {
                 throw new SecurityException("Escrow token is disabled on the current user");
@@ -4033,6 +4034,7 @@ public class LockSettingsService extends ILockSettings.Stub {
                     + "verification.");
             return false;
         }
+        checkLayoutCollision(credential, userId);
         onSyntheticPasswordUnlocked(userId, result.syntheticPassword);
         // Previous credential feature is disabled for token-set LSKFs.
         setLockCredentialWithSpLocked(
