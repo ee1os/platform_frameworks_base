@@ -7598,4 +7598,6 @@
     <string name="cross_device_trust_title">Cross-Device Trust</string>
     <!-- Summary of CrossDeviceTrustAgentService. [CHAR LIMIT=NONE] -->
     <string name="cross_device_trust_summary">Cross-device trust agent</string>
+    <!-- Name of the bundled web browser on the owner's home screen [CHAR LIMIT=20] -->
+    <string name="browser_app_label">Browser</string>
 </resources>
