@@ -1425,10 +1425,17 @@ class StorageManagerService extends IStorageManager.Stub
      */
     private void updateVolumeMountIdIfRequired(WatchedVolumeInfo vol) {
         synchronized (mLock) {
-            if (!vol.isPrimary() && vol.isVisible() && vol.getMountUserId() != mCurrentUserId) {
+            if (followsCurrentUser(vol) && vol.getMountUserId() != mCurrentUserId) {
                 vol.setMountUserId(mCurrentUserId);
             }
         }
+    }
+
+    // A USB stick is a public volume that is never visible (DiskInfo.isAdoptable() is false). It
+    // moves with the current user too, or it stays with the user it was mounted for.
+    private boolean followsCurrentUser(WatchedVolumeInfo vol) {
+        return !vol.isPrimary()
+                && (vol.isVisible() || vol.getType() == VolumeInfo.TYPE_PUBLIC);
     }
 
     /**
@@ -5342,9 +5349,9 @@ class StorageManagerService extends IStorageManager.Stub
         if (vol.isPrimary() || vol.getMountUserId() == mCurrentUserId) {
             return false;
         }
-        // Consider mounted and visible volumes.
+        // Consider mounted and visible volumes, and USB sticks (followsCurrentUser).
         boolean mountCondition = vol.isMountedWritable();
-        boolean visibilityCondition = vol.isVisible();
+        boolean visibilityCondition = followsCurrentUser(vol);
         // Alter conditions suitably for pluggables on Desktop.
         if (enableHsumMountRestrictionsForPluggables() && isPluggable(vol)) {
             // For Desktop, consider deferred, i.e. currently unmounted, volumes too.
