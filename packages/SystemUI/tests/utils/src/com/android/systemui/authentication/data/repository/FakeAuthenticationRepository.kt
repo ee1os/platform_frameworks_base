@@ -40,6 +40,8 @@ import kotlin.time.Duration.Companion.ZERO
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -252,6 +254,36 @@ class FakeAuthenticationRepository(
             }
         }
     }
+
+    /**
+     * Answers [dispatchCredential] like user 0's lock screen does when set. `null`, the default,
+     * keeps the dispatch off.
+     */
+    var dispatchResult: ((LockscreenCredential) -> AuthenticationResultModel)? = null
+
+    /** The number of entries checked by [dispatchCredential]. */
+    var dispatchedCredentialCount = 0
+
+    override fun isDispatchingCredentials(): Boolean = dispatchResult != null
+
+    override suspend fun dispatchCredential(
+        credential: LockscreenCredential
+    ): AuthenticationResultModel? {
+        val result = dispatchResult ?: return null
+        dispatchedCredentialCount++
+        return result(credential)
+    }
+
+    /** Emits like the end of a switch to the user whose PIN user 0's lock screen matched. */
+    val dispatchedUserEntered = MutableSharedFlow<Int>()
+
+    override val onDispatchedUserEntered: Flow<Int> = dispatchedUserEntered
+
+    /** What [confirmDispatchedUserEntered] answers. */
+    var confirmsDispatchedUserEntered = true
+
+    override suspend fun confirmDispatchedUserEntered(userId: Int): Boolean =
+        confirmsDispatchedUserEntered
 
     fun LockscreenCredential.asString() =
         "${credentialTypeToString(type)}:${credential.contentToString()}"
