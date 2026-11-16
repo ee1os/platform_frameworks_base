@@ -5004,8 +5004,9 @@ public class LockSettingsService extends ILockSettings.Stub {
             @Nullable LockscreenCredential duressPin,
             @Nullable LockscreenCredential duressPassword,
             @Nullable LockscreenCredential reboot, int ownerChanges) {
-        // an admin, so that users can be managed from its Settings; the protected user id, not
-        // the flag, decides who manages the alternates (doc 04, Roles)
+        // an admin, so that its Settings has what the main space's has (network, reset,
+        // developer options); the protected user id, not the flag, decides who manages the
+        // alternates (doc 04, Roles)
         UserInfo user = mUserManager.createUser("Protected",
                 UserManager.USER_TYPE_FULL_SECONDARY, UserInfo.FLAG_ADMIN);
         if (user == null) {
