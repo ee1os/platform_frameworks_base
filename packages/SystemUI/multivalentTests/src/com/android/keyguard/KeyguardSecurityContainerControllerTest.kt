@@ -553,6 +553,32 @@ class KeyguardSecurityContainerControllerTest : SysuiTestCase() {
 
     @Test
     @DisableSceneContainer
+    fun onResume_userVerifiedOnUserZerosLockScreen_finishes() {
+        whenever(keyguardUpdateMonitor.getUserHasTrust(anyInt())).thenReturn(false)
+        whenever(keyguardSecurityModel.getSecurityMode(anyInt())).thenReturn(SecurityMode.PIN)
+        underTest.showSecurityScreen(SecurityMode.PIN)
+        whenever(keyguardUpdateMonitor.consumeDispatchedUser(anyInt())).thenReturn(true)
+
+        underTest.onResume(0)
+
+        verify(viewMediatorCallback).keyguardDone(anyInt())
+    }
+
+    @Test
+    @DisableSceneContainer
+    fun onResume_userNotVerifiedElsewhere_staysUp() {
+        whenever(keyguardUpdateMonitor.getUserHasTrust(anyInt())).thenReturn(false)
+        whenever(keyguardSecurityModel.getSecurityMode(anyInt())).thenReturn(SecurityMode.PIN)
+        underTest.showSecurityScreen(SecurityMode.PIN)
+        whenever(keyguardUpdateMonitor.consumeDispatchedUser(anyInt())).thenReturn(false)
+
+        underTest.onResume(0)
+
+        verify(viewMediatorCallback, never()).keyguardDone(anyInt())
+    }
+
+    @Test
+    @DisableSceneContainer
     fun showNextSecurityScreenOrFinish_DeviceNotSecure() {
         // GIVEN the current security method is SimPin
         whenever(keyguardUpdateMonitor.getUserHasTrust(anyInt())).thenReturn(false)

@@ -1352,6 +1352,45 @@ public class KeyguardUpdateMonitorTest extends SysuiTestCase {
     }
 
     @Test
+    public void dispatchedUser_isTakenOnce_andOnlyByThatUser() {
+        mKeyguardUpdateMonitor.setDispatchedUser(10);
+
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(0)).isFalse();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(11)).isFalse();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isTrue();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isFalse();
+    }
+
+    @Test
+    public void dispatchedUser_noneSet_nobodyPasses() {
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(0)).isFalse();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isFalse();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(UserHandle.USER_NULL)).isFalse();
+    }
+
+    @Test
+    public void dispatchedUser_cleared() {
+        mKeyguardUpdateMonitor.setDispatchedUser(10);
+        mKeyguardUpdateMonitor.clearDispatchedUser();
+
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isFalse();
+    }
+
+    @Test
+    public void dispatchedUser_keptForTheSwitchToIt_droppedByASwitchElsewhere() {
+        mKeyguardUpdateMonitor.setDispatchedUser(10);
+        mKeyguardUpdateMonitor.handleUserSwitching(10 /* user */, () -> {
+        });
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isTrue();
+
+        mKeyguardUpdateMonitor.setDispatchedUser(10);
+        mKeyguardUpdateMonitor.handleUserSwitching(11 /* user */, () -> {
+        });
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(10)).isFalse();
+        assertThat(mKeyguardUpdateMonitor.consumeDispatchedUser(11)).isFalse();
+    }
+
+    @Test
     public void testMultiUserJankMonitor_whenUserSwitches() {
         mKeyguardUpdateMonitor.handleUserSwitchComplete(10 /* user */);
         verify(mInteractionJankMonitor).end(InteractionJankMonitor.CUJ_USER_SWITCH);
