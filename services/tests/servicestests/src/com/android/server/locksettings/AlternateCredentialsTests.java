@@ -1,7 +1,5 @@
 package com.android.server.locksettings;
 
-import static com.android.internal.widget.LockDomain.Primary;
-import static com.android.internal.widget.LockDomain.Secondary;
 import static com.android.internal.widget.LockPatternUtils.CREDENTIAL_TYPE_NONE;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -229,7 +227,7 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     public void ownerScreenLockRemoved_deletesRebootCredential() {
         setReboot(REBOOT);
 
-        mHelper.onLockCredentialChanged(nonePassword(), Primary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), false, PRIMARY_USER_ID);
 
         enter(newPin(REBOOT), SECONDARY_USER_ID);
         assertThat(mReboots).isEqualTo(0);
@@ -239,7 +237,7 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     public void ownerCredentialEqualToRebootCredential_deletesIt() {
         setReboot(REBOOT);
 
-        mHelper.onLockCredentialChanged(newPin(REBOOT), Primary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(REBOOT), false, PRIMARY_USER_ID);
 
         enter(newPin(REBOOT), SECONDARY_USER_ID);
         assertThat(mReboots).isEqualTo(0);
@@ -249,7 +247,7 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     public void secondFactorEqualToRebootCredential_deletesIt() {
         setReboot(REBOOT);
 
-        mHelper.onLockCredentialChanged(newPin(REBOOT), Secondary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(REBOOT), true, PRIMARY_USER_ID);
 
         enter(newPin(REBOOT), PRIMARY_USER_ID);
         assertThat(mReboots).isEqualTo(0);
@@ -259,11 +257,11 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     public void unrelatedCredentialChanges_keepRebootCredential() {
         setReboot(REBOOT);
 
-        mHelper.onLockCredentialChanged(newPin("432100"), Primary, PRIMARY_USER_ID);
-        mHelper.onLockCredentialChanged(nonePassword(), Secondary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin("432100"), false, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), true, PRIMARY_USER_ID);
         // another user's credential, even an equal one
-        mHelper.onLockCredentialChanged(newPin(REBOOT), Primary, SECONDARY_USER_ID);
-        mHelper.onLockCredentialChanged(nonePassword(), Primary, SECONDARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(REBOOT), false, SECONDARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), false, SECONDARY_USER_ID);
 
         enter(newPin(REBOOT), PRIMARY_USER_ID);
         assertThat(mReboots).isEqualTo(1);
@@ -299,8 +297,8 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
         assertThat(mWipes).isEqualTo(1);
 
         // an owner change never fails because of it, and removing the lock deletes it
-        mHelper.onLockCredentialChanged(newPin("432100"), Primary, PRIMARY_USER_ID);
-        mHelper.onLockCredentialChanged(nonePassword(), Primary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin("432100"), false, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), false, PRIMARY_USER_ID);
         assertThat(mStorage.getString("reboot_credential", null, PRIMARY_USER_ID)).isNull();
     }
 
@@ -336,7 +334,7 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     @Test
     public void secondFactor_requiredAndCompared() {
         final String secondFactor = "246810";
-        assertTrue(mService.setLockCredential(newPin(secondFactor), newPin(OWNER), Secondary,
+        assertTrue(mService.setBiometricSecondFactorPin(newPin(secondFactor), newPin(OWNER), false,
                 PRIMARY_USER_ID));
 
         // missing or wrong second factor
@@ -383,11 +381,22 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
 
         assertTrue(mService.setLockCredential(newPin("432100"), newPin(OWNER), PRIMARY_USER_ID));
         verify(mock).onLockCredentialChanging(PRIMARY_USER_ID);
-        verify(mock).onLockCredentialChanged(any(), eq(Primary), eq(PRIMARY_USER_ID));
+        verify(mock).onLockCredentialChanged(any(), eq(false), eq(PRIMARY_USER_ID));
 
         assertTrue(mService.setLockCredential(nonePassword(), newPin("432100"), PRIMARY_USER_ID));
         verify(mock).onLockCredentialChanged(argThat(c -> c.getType() == CREDENTIAL_TYPE_NONE),
-                eq(Primary), eq(PRIMARY_USER_ID));
+                eq(false), eq(PRIMARY_USER_ID));
+    }
+
+    @Test
+    public void wiring_secondFactorChangesReachTheHelper() {
+        DuressPasswordHelper mock = mService.duressPasswordHelper;
+        reset(mock);
+
+        assertTrue(mService.setBiometricSecondFactorPin(newPin("246810"), newPin(OWNER), false,
+                PRIMARY_USER_ID));
+        verify(mock).onLockCredentialChanging(PRIMARY_USER_ID);
+        verify(mock).onLockCredentialChanged(any(), eq(true), eq(PRIMARY_USER_ID));
     }
 
     @Test
@@ -475,13 +484,13 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
                 SECONDARY_USER_ID);
 
         // the owner's changes don't touch it any more
-        mHelper.onLockCredentialChanged(newPin(REBOOT), Primary, PRIMARY_USER_ID);
-        mHelper.onLockCredentialChanged(nonePassword(), Primary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(REBOOT), false, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), false, PRIMARY_USER_ID);
         enter(newPin(REBOOT), PRIMARY_USER_ID);
         assertThat(mReboots).isEqualTo(1);
 
         // the authority removing its lock deletes it
-        mHelper.onLockCredentialChanged(nonePassword(), Primary, SECONDARY_USER_ID);
+        mHelper.onLockCredentialChanged(nonePassword(), false, SECONDARY_USER_ID);
         enter(newPin(REBOOT), PRIMARY_USER_ID);
         assertThat(mReboots).isEqualTo(1);
     }
@@ -848,7 +857,7 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
     }
 
     private void ownerPinChanged(String pin) {
-        mHelper.onLockCredentialChanged(newPin(pin), Primary, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(pin), false, PRIMARY_USER_ID);
         flushHelper();
     }
 
@@ -875,8 +884,8 @@ public class AlternateCredentialsTests extends BaseLockSettingsServiceTests {
 
         ownerPinChanged("432100");
         // the owner's second factor, and another user's PIN
-        mHelper.onLockCredentialChanged(newPin(DURESS_PIN), Secondary, PRIMARY_USER_ID);
-        mHelper.onLockCredentialChanged(newPin(REBOOT), Primary, TERTIARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(DURESS_PIN), true, PRIMARY_USER_ID);
+        mHelper.onLockCredentialChanged(newPin(REBOOT), false, TERTIARY_USER_ID);
         flushHelper();
 
         assertThat(unreachable()).isEqualTo(0);
